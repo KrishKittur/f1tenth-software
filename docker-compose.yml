@@ -1,0 +1,21 @@
+services:
+  dev:
+    build:
+      context: .
+      target: dev-base
+    image: kkittur/f1tenth_cross_compile
+    volumes:
+      - conan-cache:/root/.conan2
+      - ./:/app
+      - /tmp:/tmp
+    working_dir: /app
+    # lets Foxglove on the host reach a locally running ./build-native/f1tenth on port 5555
+    network_mode: host
+    tty: true
+    stdin_open: true
+    command: sleep infinity
+    restart: "no"
+    ipc: "host"
+
+volumes:
+  conan-cache:

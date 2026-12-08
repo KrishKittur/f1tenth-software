@@ -1,0 +1,20 @@
+# F1TENTH car software. Installed disabled: start it by hand after every boot.
+#   sudo cp f1tenth.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#   sudo systemctl start f1tenth      # stop / restart / status the same way
+#   journalctl -u f1tenth -f          # live log
+[Unit]
+Description=F1TENTH car software
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=saferobolab
+WorkingDirectory=/home/saferobolab
+ExecStart=/home/saferobolab/f1tenth -c /home/saferobolab/f1tenth_config.json
+KillSignal=SIGINT
+TimeoutStopSec=20
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

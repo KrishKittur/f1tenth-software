@@ -1,0 +1,68 @@
+{
+    "recordings_dir": "/home/krishk/Downloads/f1tenth-slam-first-drive_replay",
+    "foxglove_port": 5555,
+    "loop_rate_hz": 100,
+    "servo": {
+        "enabled": false,
+        "i2c_bus": 1,
+        "address": "0x41",
+        "channel": 0,
+        "angle_deg": 0.0,
+        "min_angle_deg": -60.0,
+        "max_angle_deg": 60.0
+    },
+    "pixracer": {
+        "enabled": false,
+        "port": "/dev/serial/by-id/usb-mRo_mRoPixracerPro_1A0039001851323332393933-if00",
+        "rate_hz": 200
+    },
+    "teleop": {
+        "enabled": false,
+        "port": 5600
+    },
+    "vesc": {
+        "enabled": false,
+        "port": "/dev/sensors/vesc",
+        "rate_hz": 50,
+        "state_rate_hz": 25,
+        "max_speed_mps": 1.0,
+        "max_accel_mps2": 2.5,
+        "command_timeout_s": 0.5,
+        "speed_to_erpm_gain": 7445.0,
+        "speed_to_erpm_offset": 0.0,
+        "steering_angle_to_servo_gain": -1.2135,
+        "steering_angle_to_servo_offset": 0.5404,
+        "servo_min": 0.1,
+        "servo_max": 0.95
+    },
+    "zed": {
+        "enabled": false,
+        "serial_number": 0,
+        "resolution": "HD720",
+        "fps": 30,
+        "depth_mode": "NEURAL",
+        "max_depth_m": 10.0,
+        "image_publish_hz": 15,
+        "cloud_publish_hz": 5,
+        "cloud_width": 320,
+        "jpeg_quality": 80,
+        "positional_tracking": true,
+        "record_svo": false
+    },
+    "slam": {
+        "enabled": true,
+        "vocabulary": "/home/krishk/Documents/DRL/f1tenth-software/tests/realsense/third_party/ORB_SLAM3/Vocabulary/ORBvoc.txt",
+        "image_width": 640,
+        "fps": 15.0,
+        "features": 1200,
+        "th_depth_m": 5.0,
+        "imu_noise_scale": 1.0,
+        "save_trajectory": true,
+        "inertial": false
+    },
+    "replay": {
+        "enabled": true,
+        "file": "/home/krishk/Downloads/f1tenth-slam-first-drive.mcap",
+        "speed": 1.0
+    }
+}

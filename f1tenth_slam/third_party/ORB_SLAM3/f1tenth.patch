@@ -1,0 +1,953 @@
+diff --git a/include/LoopClosing.h b/include/LoopClosing.h
+index c9ccb26..7b6bfe0 100644
+--- a/include/LoopClosing.h
++++ b/include/LoopClosing.h
+@@ -223,7 +223,7 @@ protected:
+     bool mbFixScale;
+ 
+ 
+-    bool mnFullBAIdx;
++    int mnFullBAIdx;
+ 
+ 
+ 
+diff --git a/include/Map.h b/include/Map.h
+index 0e0a49c..aa6aa40 100644
+--- a/include/Map.h
++++ b/include/Map.h
+@@ -24,7 +24,6 @@
+ #include "KeyFrame.h"
+ 
+ #include <set>
+-#include <pangolin/pangolin.h>
+ #include <mutex>
+ 
+ #include <boost/serialization/base_object.hpp>
+@@ -188,7 +187,7 @@ protected:
+ 
+ 
+     // View of the map in aerial sight (for the AtlasViewer)
+-    GLubyte* mThumbnail;
++    unsigned char* mThumbnail;
+ 
+     bool mIsInUse;
+     bool mHasTumbnail;
+diff --git a/include/MapDrawer.h b/include/MapDrawer.h
+index 635fb21..c9badc1 100644
+--- a/include/MapDrawer.h
++++ b/include/MapDrawer.h
+@@ -24,7 +24,6 @@
+ #include"MapPoint.h"
+ #include"KeyFrame.h"
+ #include "Settings.h"
+-#include<pangolin/pangolin.h>
+ 
+ #include<mutex>
+ 
+@@ -43,12 +42,8 @@ public:
+ 
+     Atlas* mpAtlas;
+ 
+-    void DrawMapPoints();
+-    void DrawKeyFrames(const bool bDrawKF, const bool bDrawGraph, const bool bDrawInertialGraph, const bool bDrawOptLba);
+-    void DrawCurrentCamera(pangolin::OpenGlMatrix &Twc);
+     void SetCurrentCameraPose(const Sophus::SE3f &Tcw);
+     void SetReferenceKeyFrame(KeyFrame *pKF);
+-    void GetCurrentOpenGLCameraMatrix(pangolin::OpenGlMatrix &M, pangolin::OpenGlMatrix &MOw);
+ 
+ private:
+ 
+diff --git a/include/System.h b/include/System.h
+index 872c86e..0f6fa76 100644
+--- a/include/System.h
++++ b/include/System.h
+@@ -174,6 +174,8 @@ public:
+     // Information from most recent processed frame
+     // You can call this right after TrackMonocular (or stereo or RGBD)
+     int GetTrackingState();
++    // f1tenth: read access to the map for publishing map points / keyframes
++    Atlas* GetAtlas() { return mpAtlas; }
+     std::vector<MapPoint*> GetTrackedMapPoints();
+     std::vector<cv::KeyPoint> GetTrackedKeyPointsUn();
+ 
+diff --git a/src/FrameDrawer.cc b/src/FrameDrawer.cc
+index a8cc375..2262426 100644
+--- a/src/FrameDrawer.cc
++++ b/src/FrameDrawer.cc
+@@ -20,7 +20,7 @@
+ #include "Tracking.h"
+ 
+ #include <opencv2/core/core.hpp>
+-#include <opencv2/highgui/highgui.hpp>
++#include <opencv2/imgproc/imgproc.hpp>
+ 
+ #include<mutex>
+ 
+diff --git a/src/Map.cc b/src/Map.cc
+index f1f8cd0..3d672f0 100644
+--- a/src/Map.cc
++++ b/src/Map.cc
+@@ -30,7 +30,7 @@ Map::Map():mnMaxKFid(0),mnBigChangeIdx(0), mbImuInitialized(false), mnMapChange(
+ mbFail(false), mIsInUse(false), mHasTumbnail(false), mbBad(false), mnMapChangeNotified(0), mbIsInertial(false), mbIMU_BA1(false), mbIMU_BA2(false)
+ {
+     mnId=nNextId++;
+-    mThumbnail = static_cast<GLubyte*>(NULL);
++    mThumbnail = nullptr;
+ }
+ 
+ Map::Map(int initKFid):mnInitKFid(initKFid), mnMaxKFid(initKFid),/*mnLastLoopKFid(initKFid),*/ mnBigChangeIdx(0), mIsInUse(false),
+@@ -38,7 +38,7 @@ Map::Map(int initKFid):mnInitKFid(initKFid), mnMaxKFid(initKFid),/*mnLastLoopKFi
+                        mnMapChange(0), mbFail(false), mnMapChangeNotified(0), mbIsInertial(false), mbIMU_BA1(false), mbIMU_BA2(false)
+ {
+     mnId=nNextId++;
+-    mThumbnail = static_cast<GLubyte*>(NULL);
++    mThumbnail = nullptr;
+ }
+ 
+ Map::~Map()
+@@ -51,7 +51,7 @@ Map::~Map()
+ 
+     if(mThumbnail)
+         delete mThumbnail;
+-    mThumbnail = static_cast<GLubyte*>(NULL);
++    mThumbnail = nullptr;
+ 
+     mvpReferenceMapPoints.clear();
+     mvpKeyFrameOrigins.clear();
+diff --git a/src/MapDrawer.cc b/src/MapDrawer.cc
+index 2ff8fae..d4c1c27 100644
+--- a/src/MapDrawer.cc
++++ b/src/MapDrawer.cc
+@@ -19,7 +19,6 @@
+ #include "MapDrawer.h"
+ #include "MapPoint.h"
+ #include "KeyFrame.h"
+-#include <pangolin/pangolin.h>
+ #include <mutex>
+ 
+ namespace ORB_SLAM3
+@@ -132,336 +131,10 @@ bool MapDrawer::ParseViewerParamFile(cv::FileStorage &fSettings)
+     return !b_miss_params;
+ }
+ 
+-void MapDrawer::DrawMapPoints()
+-{
+-    Map* pActiveMap = mpAtlas->GetCurrentMap();
+-    if(!pActiveMap)
+-        return;
+-
+-    const vector<MapPoint*> &vpMPs = pActiveMap->GetAllMapPoints();
+-    const vector<MapPoint*> &vpRefMPs = pActiveMap->GetReferenceMapPoints();
+-
+-    set<MapPoint*> spRefMPs(vpRefMPs.begin(), vpRefMPs.end());
+-
+-    if(vpMPs.empty())
+-        return;
+-
+-    glPointSize(mPointSize);
+-    glBegin(GL_POINTS);
+-    glColor3f(0.0,0.0,0.0);
+-
+-    for(size_t i=0, iend=vpMPs.size(); i<iend;i++)
+-    {
+-        if(vpMPs[i]->isBad() || spRefMPs.count(vpMPs[i]))
+-            continue;
+-        Eigen::Matrix<float,3,1> pos = vpMPs[i]->GetWorldPos();
+-        glVertex3f(pos(0),pos(1),pos(2));
+-    }
+-    glEnd();
+-
+-    glPointSize(mPointSize);
+-    glBegin(GL_POINTS);
+-    glColor3f(1.0,0.0,0.0);
+-
+-    for(set<MapPoint*>::iterator sit=spRefMPs.begin(), send=spRefMPs.end(); sit!=send; sit++)
+-    {
+-        if((*sit)->isBad())
+-            continue;
+-        Eigen::Matrix<float,3,1> pos = (*sit)->GetWorldPos();
+-        glVertex3f(pos(0),pos(1),pos(2));
+-
+-    }
+-
+-    glEnd();
+-}
+-
+-void MapDrawer::DrawKeyFrames(const bool bDrawKF, const bool bDrawGraph, const bool bDrawInertialGraph, const bool bDrawOptLba)
+-{
+-    const float &w = mKeyFrameSize;
+-    const float h = w*0.75;
+-    const float z = w*0.6;
+-
+-    Map* pActiveMap = mpAtlas->GetCurrentMap();
+-    // DEBUG LBA
+-    std::set<long unsigned int> sOptKFs = pActiveMap->msOptKFs;
+-    std::set<long unsigned int> sFixedKFs = pActiveMap->msFixedKFs;
+-
+-    if(!pActiveMap)
+-        return;
+-
+-    const vector<KeyFrame*> vpKFs = pActiveMap->GetAllKeyFrames();
+-
+-    if(bDrawKF)
+-    {
+-        for(size_t i=0; i<vpKFs.size(); i++)
+-        {
+-            KeyFrame* pKF = vpKFs[i];
+-            Eigen::Matrix4f Twc = pKF->GetPoseInverse().matrix();
+-            unsigned int index_color = pKF->mnOriginMapId;
+-
+-            glPushMatrix();
+-
+-            glMultMatrixf((GLfloat*)Twc.data());
+-
+-            if(!pKF->GetParent()) // It is the first KF in the map
+-            {
+-                glLineWidth(mKeyFrameLineWidth*5);
+-                glColor3f(1.0f,0.0f,0.0f);
+-                glBegin(GL_LINES);
+-            }
+-            else
+-            {
+-                //cout << "Child KF: " << vpKFs[i]->mnId << endl;
+-                glLineWidth(mKeyFrameLineWidth);
+-                if (bDrawOptLba) {
+-                    if(sOptKFs.find(pKF->mnId) != sOptKFs.end())
+-                    {
+-                        glColor3f(0.0f,1.0f,0.0f); // Green -> Opt KFs
+-                    }
+-                    else if(sFixedKFs.find(pKF->mnId) != sFixedKFs.end())
+-                    {
+-                        glColor3f(1.0f,0.0f,0.0f); // Red -> Fixed KFs
+-                    }
+-                    else
+-                    {
+-                        glColor3f(0.0f,0.0f,1.0f); // Basic color
+-                    }
+-                }
+-                else
+-                {
+-                    glColor3f(0.0f,0.0f,1.0f); // Basic color
+-                }
+-                glBegin(GL_LINES);
+-            }
+-
+-            glVertex3f(0,0,0);
+-            glVertex3f(w,h,z);
+-            glVertex3f(0,0,0);
+-            glVertex3f(w,-h,z);
+-            glVertex3f(0,0,0);
+-            glVertex3f(-w,-h,z);
+-            glVertex3f(0,0,0);
+-            glVertex3f(-w,h,z);
+-
+-            glVertex3f(w,h,z);
+-            glVertex3f(w,-h,z);
+-
+-            glVertex3f(-w,h,z);
+-            glVertex3f(-w,-h,z);
+-
+-            glVertex3f(-w,h,z);
+-            glVertex3f(w,h,z);
+-
+-            glVertex3f(-w,-h,z);
+-            glVertex3f(w,-h,z);
+-            glEnd();
+-
+-            glPopMatrix();
+-
+-            glEnd();
+-        }
+-    }
+-
+-    if(bDrawGraph)
+-    {
+-        glLineWidth(mGraphLineWidth);
+-        glColor4f(0.0f,1.0f,0.0f,0.6f);
+-        glBegin(GL_LINES);
+-
+-        // cout << "-----------------Draw graph-----------------" << endl;
+-        for(size_t i=0; i<vpKFs.size(); i++)
+-        {
+-            // Covisibility Graph
+-            const vector<KeyFrame*> vCovKFs = vpKFs[i]->GetCovisiblesByWeight(100);
+-            Eigen::Vector3f Ow = vpKFs[i]->GetCameraCenter();
+-            if(!vCovKFs.empty())
+-            {
+-                for(vector<KeyFrame*>::const_iterator vit=vCovKFs.begin(), vend=vCovKFs.end(); vit!=vend; vit++)
+-                {
+-                    if((*vit)->mnId<vpKFs[i]->mnId)
+-                        continue;
+-                    Eigen::Vector3f Ow2 = (*vit)->GetCameraCenter();
+-                    glVertex3f(Ow(0),Ow(1),Ow(2));
+-                    glVertex3f(Ow2(0),Ow2(1),Ow2(2));
+-                }
+-            }
+-
+-            // Spanning tree
+-            KeyFrame* pParent = vpKFs[i]->GetParent();
+-            if(pParent)
+-            {
+-                Eigen::Vector3f Owp = pParent->GetCameraCenter();
+-                glVertex3f(Ow(0),Ow(1),Ow(2));
+-                glVertex3f(Owp(0),Owp(1),Owp(2));
+-            }
+-
+-            // Loops
+-            set<KeyFrame*> sLoopKFs = vpKFs[i]->GetLoopEdges();
+-            for(set<KeyFrame*>::iterator sit=sLoopKFs.begin(), send=sLoopKFs.end(); sit!=send; sit++)
+-            {
+-                if((*sit)->mnId<vpKFs[i]->mnId)
+-                    continue;
+-                Eigen::Vector3f Owl = (*sit)->GetCameraCenter();
+-                glVertex3f(Ow(0),Ow(1),Ow(2));
+-                glVertex3f(Owl(0),Owl(1),Owl(2));
+-            }
+-        }
+-
+-        glEnd();
+-    }
+-
+-    if(bDrawInertialGraph && pActiveMap->isImuInitialized())
+-    {
+-        glLineWidth(mGraphLineWidth);
+-        glColor4f(1.0f,0.0f,0.0f,0.6f);
+-        glBegin(GL_LINES);
+-
+-        //Draw inertial links
+-        for(size_t i=0; i<vpKFs.size(); i++)
+-        {
+-            KeyFrame* pKFi = vpKFs[i];
+-            Eigen::Vector3f Ow = pKFi->GetCameraCenter();
+-            KeyFrame* pNext = pKFi->mNextKF;
+-            if(pNext)
+-            {
+-                Eigen::Vector3f Owp = pNext->GetCameraCenter();
+-                glVertex3f(Ow(0),Ow(1),Ow(2));
+-                glVertex3f(Owp(0),Owp(1),Owp(2));
+-            }
+-        }
+-
+-        glEnd();
+-    }
+-
+-    vector<Map*> vpMaps = mpAtlas->GetAllMaps();
+-
+-    if(bDrawKF)
+-    {
+-        for(Map* pMap : vpMaps)
+-        {
+-            if(pMap == pActiveMap)
+-                continue;
+-
+-            vector<KeyFrame*> vpKFs = pMap->GetAllKeyFrames();
+-
+-            for(size_t i=0; i<vpKFs.size(); i++)
+-            {
+-                KeyFrame* pKF = vpKFs[i];
+-                Eigen::Matrix4f Twc = pKF->GetPoseInverse().matrix();
+-                unsigned int index_color = pKF->mnOriginMapId;
+-
+-                glPushMatrix();
+-
+-                glMultMatrixf((GLfloat*)Twc.data());
+-
+-                if(!vpKFs[i]->GetParent()) // It is the first KF in the map
+-                {
+-                    glLineWidth(mKeyFrameLineWidth*5);
+-                    glColor3f(1.0f,0.0f,0.0f);
+-                    glBegin(GL_LINES);
+-                }
+-                else
+-                {
+-                    glLineWidth(mKeyFrameLineWidth);
+-                    glColor3f(mfFrameColors[index_color][0],mfFrameColors[index_color][1],mfFrameColors[index_color][2]);
+-                    glBegin(GL_LINES);
+-                }
+-
+-                glVertex3f(0,0,0);
+-                glVertex3f(w,h,z);
+-                glVertex3f(0,0,0);
+-                glVertex3f(w,-h,z);
+-                glVertex3f(0,0,0);
+-                glVertex3f(-w,-h,z);
+-                glVertex3f(0,0,0);
+-                glVertex3f(-w,h,z);
+-
+-                glVertex3f(w,h,z);
+-                glVertex3f(w,-h,z);
+-
+-                glVertex3f(-w,h,z);
+-                glVertex3f(-w,-h,z);
+-
+-                glVertex3f(-w,h,z);
+-                glVertex3f(w,h,z);
+-
+-                glVertex3f(-w,-h,z);
+-                glVertex3f(w,-h,z);
+-                glEnd();
+-
+-                glPopMatrix();
+-            }
+-        }
+-    }
+-}
+-
+-void MapDrawer::DrawCurrentCamera(pangolin::OpenGlMatrix &Twc)
+-{
+-    const float &w = mCameraSize;
+-    const float h = w*0.75;
+-    const float z = w*0.6;
+-
+-    glPushMatrix();
+-
+-#ifdef HAVE_GLES
+-        glMultMatrixf(Twc.m);
+-#else
+-        glMultMatrixd(Twc.m);
+-#endif
+-
+-    glLineWidth(mCameraLineWidth);
+-    glColor3f(0.0f,1.0f,0.0f);
+-    glBegin(GL_LINES);
+-    glVertex3f(0,0,0);
+-    glVertex3f(w,h,z);
+-    glVertex3f(0,0,0);
+-    glVertex3f(w,-h,z);
+-    glVertex3f(0,0,0);
+-    glVertex3f(-w,-h,z);
+-    glVertex3f(0,0,0);
+-    glVertex3f(-w,h,z);
+-
+-    glVertex3f(w,h,z);
+-    glVertex3f(w,-h,z);
+-
+-    glVertex3f(-w,h,z);
+-    glVertex3f(-w,-h,z);
+-
+-    glVertex3f(-w,h,z);
+-    glVertex3f(w,h,z);
+-
+-    glVertex3f(-w,-h,z);
+-    glVertex3f(w,-h,z);
+-    glEnd();
+-
+-    glPopMatrix();
+-}
+-
+-
+ void MapDrawer::SetCurrentCameraPose(const Sophus::SE3f &Tcw)
+ {
+     unique_lock<mutex> lock(mMutexCamera);
+     mCameraPose = Tcw.inverse();
+ }
+ 
+-void MapDrawer::GetCurrentOpenGLCameraMatrix(pangolin::OpenGlMatrix &M, pangolin::OpenGlMatrix &MOw)
+-{
+-    Eigen::Matrix4f Twc;
+-    {
+-        unique_lock<mutex> lock(mMutexCamera);
+-        Twc = mCameraPose.matrix();
+-    }
+-
+-    for (int i = 0; i<4; i++) {
+-        M.m[4*i] = Twc(0,i);
+-        M.m[4*i+1] = Twc(1,i);
+-        M.m[4*i+2] = Twc(2,i);
+-        M.m[4*i+3] = Twc(3,i);
+-    }
+-
+-    MOw.SetIdentity();
+-    MOw.m[12] = Twc(0,3);
+-    MOw.m[13] = Twc(1,3);
+-    MOw.m[14] = Twc(2,3);
+-}
+ } //namespace ORB_SLAM
+diff --git a/src/ORBextractor.cc b/src/ORBextractor.cc
+index 970b7cc..bb5d225 100644
+--- a/src/ORBextractor.cc
++++ b/src/ORBextractor.cc
+@@ -53,7 +53,7 @@
+ 
+ 
+ #include <opencv2/core/core.hpp>
+-#include <opencv2/highgui/highgui.hpp>
++#include <opencv2/imgproc/imgproc.hpp>
+ #include <opencv2/features2d/features2d.hpp>
+ #include <opencv2/imgproc/imgproc.hpp>
+ #include <vector>
+diff --git a/src/System.cc b/src/System.cc
+index 60d9c51..dda00be 100644
+--- a/src/System.cc
++++ b/src/System.cc
+@@ -21,7 +21,6 @@
+ #include "System.h"
+ #include "Converter.h"
+ #include <thread>
+-#include <pangolin/pangolin.h>
+ #include <iomanip>
+ #include <openssl/md5.h>
+ #include <boost/serialization/base_object.hpp>
+diff --git a/src/Viewer.cc b/src/Viewer.cc
+index 18f23f0..5c00b8d 100644
+--- a/src/Viewer.cc
++++ b/src/Viewer.cc
+@@ -16,437 +16,32 @@
+ * If not, see <http://www.gnu.org/licenses/>.
+ */
+ 
++// f1tenth: Pangolin-free stub. The viewer is never constructed (System is created with
++// bUseViewer = false); this only keeps the interface Tracking / System link against.
+ 
+ #include "Viewer.h"
+-#include <pangolin/pangolin.h>
+-
+-#include <mutex>
+ 
+ namespace ORB_SLAM3
+ {
+ 
+-Viewer::Viewer(System* pSystem, FrameDrawer *pFrameDrawer, MapDrawer *pMapDrawer, Tracking *pTracking, const string &strSettingPath, Settings* settings):
+-    both(false), mpSystem(pSystem), mpFrameDrawer(pFrameDrawer),mpMapDrawer(pMapDrawer), mpTracker(pTracking),
+-    mbFinishRequested(false), mbFinished(true), mbStopped(true), mbStopRequested(false)
+-{
+-    if(settings){
+-        newParameterLoader(settings);
+-    }
+-    else{
+-
+-        cv::FileStorage fSettings(strSettingPath, cv::FileStorage::READ);
+-
+-        bool is_correct = ParseViewerParamFile(fSettings);
+-
+-        if(!is_correct)
+-        {
+-            std::cerr << "**ERROR in the config file, the format is not correct**" << std::endl;
+-            try
+-            {
+-                throw -1;
+-            }
+-            catch(exception &e)
+-            {
+-
+-            }
+-        }
+-    }
+-
+-    mbStopTrack = false;
+-}
+-
+-void Viewer::newParameterLoader(Settings *settings) {
+-    mImageViewerScale = 1.f;
+-
+-    float fps = settings->fps();
+-    if(fps<1)
+-        fps=30;
+-    mT = 1e3/fps;
+-
+-    cv::Size imSize = settings->newImSize();
+-    mImageHeight = imSize.height;
+-    mImageWidth = imSize.width;
+-
+-    mImageViewerScale = settings->imageViewerScale();
+-    mViewpointX = settings->viewPointX();
+-    mViewpointY = settings->viewPointY();
+-    mViewpointZ = settings->viewPointZ();
+-    mViewpointF = settings->viewPointF();
+-}
+-
+-bool Viewer::ParseViewerParamFile(cv::FileStorage &fSettings)
+-{
+-    bool b_miss_params = false;
+-    mImageViewerScale = 1.f;
+-
+-    float fps = fSettings["Camera.fps"];
+-    if(fps<1)
+-        fps=30;
+-    mT = 1e3/fps;
+-
+-    cv::FileNode node = fSettings["Camera.width"];
+-    if(!node.empty())
+-    {
+-        mImageWidth = node.real();
+-    }
+-    else
+-    {
+-        std::cerr << "*Camera.width parameter doesn't exist or is not a real number*" << std::endl;
+-        b_miss_params = true;
+-    }
+-
+-    node = fSettings["Camera.height"];
+-    if(!node.empty())
+-    {
+-        mImageHeight = node.real();
+-    }
+-    else
+-    {
+-        std::cerr << "*Camera.height parameter doesn't exist or is not a real number*" << std::endl;
+-        b_miss_params = true;
+-    }
+-
+-    node = fSettings["Viewer.imageViewScale"];
+-    if(!node.empty())
+-    {
+-        mImageViewerScale = node.real();
+-    }
+-
+-    node = fSettings["Viewer.ViewpointX"];
+-    if(!node.empty())
+-    {
+-        mViewpointX = node.real();
+-    }
+-    else
+-    {
+-        std::cerr << "*Viewer.ViewpointX parameter doesn't exist or is not a real number*" << std::endl;
+-        b_miss_params = true;
+-    }
+-
+-    node = fSettings["Viewer.ViewpointY"];
+-    if(!node.empty())
+-    {
+-        mViewpointY = node.real();
+-    }
+-    else
+-    {
+-        std::cerr << "*Viewer.ViewpointY parameter doesn't exist or is not a real number*" << std::endl;
+-        b_miss_params = true;
+-    }
+-
+-    node = fSettings["Viewer.ViewpointZ"];
+-    if(!node.empty())
+-    {
+-        mViewpointZ = node.real();
+-    }
+-    else
+-    {
+-        std::cerr << "*Viewer.ViewpointZ parameter doesn't exist or is not a real number*" << std::endl;
+-        b_miss_params = true;
+-    }
+-
+-    node = fSettings["Viewer.ViewpointF"];
+-    if(!node.empty())
+-    {
+-        mViewpointF = node.real();
+-    }
+-    else
+-    {
+-        std::cerr << "*Viewer.ViewpointF parameter doesn't exist or is not a real number*" << std::endl;
+-        b_miss_params = true;
+-    }
+-
+-    return !b_miss_params;
+-}
+-
+-void Viewer::Run()
+-{
+-    mbFinished = false;
+-    mbStopped = false;
+-
+-    pangolin::CreateWindowAndBind("ORB-SLAM3: Map Viewer",1024,768);
+-
+-    // 3D Mouse handler requires depth testing to be enabled
+-    glEnable(GL_DEPTH_TEST);
+-
+-    // Issue specific OpenGl we might need
+-    glEnable (GL_BLEND);
+-    glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+-
+-    pangolin::CreatePanel("menu").SetBounds(0.0,1.0,0.0,pangolin::Attach::Pix(175));
+-    pangolin::Var<bool> menuFollowCamera("menu.Follow Camera",false,true);
+-    pangolin::Var<bool> menuCamView("menu.Camera View",false,false);
+-    pangolin::Var<bool> menuTopView("menu.Top View",false,false);
+-    // pangolin::Var<bool> menuSideView("menu.Side View",false,false);
+-    pangolin::Var<bool> menuShowPoints("menu.Show Points",true,true);
+-    pangolin::Var<bool> menuShowKeyFrames("menu.Show KeyFrames",true,true);
+-    pangolin::Var<bool> menuShowGraph("menu.Show Graph",false,true);
+-    pangolin::Var<bool> menuShowInertialGraph("menu.Show Inertial Graph",true,true);
+-    pangolin::Var<bool> menuLocalizationMode("menu.Localization Mode",false,true);
+-    pangolin::Var<bool> menuReset("menu.Reset",false,false);
+-    pangolin::Var<bool> menuStop("menu.Stop",false,false);
+-    pangolin::Var<bool> menuStepByStep("menu.Step By Step",false,true);  // false, true
+-    pangolin::Var<bool> menuStep("menu.Step",false,false);
+-
+-    pangolin::Var<bool> menuShowOptLba("menu.Show LBA opt", false, true);
+-    // Define Camera Render Object (for view / scene browsing)
+-    pangolin::OpenGlRenderState s_cam(
+-                pangolin::ProjectionMatrix(1024,768,mViewpointF,mViewpointF,512,389,0.1,1000),
+-                pangolin::ModelViewLookAt(mViewpointX,mViewpointY,mViewpointZ, 0,0,0,0.0,-1.0, 0.0)
+-                );
+-
+-    // Add named OpenGL viewport to window and provide 3D Handler
+-    pangolin::View& d_cam = pangolin::CreateDisplay()
+-            .SetBounds(0.0, 1.0, pangolin::Attach::Pix(175), 1.0, -1024.0f/768.0f)
+-            .SetHandler(new pangolin::Handler3D(s_cam));
+-
+-    pangolin::OpenGlMatrix Twc, Twr;
+-    Twc.SetIdentity();
+-    pangolin::OpenGlMatrix Ow; // Oriented with g in the z axis
+-    Ow.SetIdentity();
+-    cv::namedWindow("ORB-SLAM3: Current Frame");
+-
+-    bool bFollow = true;
+-    bool bLocalizationMode = false;
+-    bool bStepByStep = false;
+-    bool bCameraView = true;
+-
+-    if(mpTracker->mSensor == mpSystem->MONOCULAR || mpTracker->mSensor == mpSystem->STEREO || mpTracker->mSensor == mpSystem->RGBD)
+-    {
+-        menuShowGraph = true;
+-    }
+-
+-    float trackedImageScale = mpTracker->GetImageScale();
+-
+-    cout << "Starting the Viewer" << endl;
+-    while(1)
+-    {
+-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+-
+-        mpMapDrawer->GetCurrentOpenGLCameraMatrix(Twc,Ow);
+-
+-        if(mbStopTrack)
+-        {
+-            menuStepByStep = true;
+-            mbStopTrack = false;
+-        }
+-
+-        if(menuFollowCamera && bFollow)
+-        {
+-            if(bCameraView)
+-                s_cam.Follow(Twc);
+-            else
+-                s_cam.Follow(Ow);
+-        }
+-        else if(menuFollowCamera && !bFollow)
+-        {
+-            if(bCameraView)
+-            {
+-                s_cam.SetProjectionMatrix(pangolin::ProjectionMatrix(1024,768,mViewpointF,mViewpointF,512,389,0.1,1000));
+-                s_cam.SetModelViewMatrix(pangolin::ModelViewLookAt(mViewpointX,mViewpointY,mViewpointZ, 0,0,0,0.0,-1.0, 0.0));
+-                s_cam.Follow(Twc);
+-            }
+-            else
+-            {
+-                s_cam.SetProjectionMatrix(pangolin::ProjectionMatrix(1024,768,3000,3000,512,389,0.1,1000));
+-                s_cam.SetModelViewMatrix(pangolin::ModelViewLookAt(0,0.01,10, 0,0,0,0.0,0.0, 1.0));
+-                s_cam.Follow(Ow);
+-            }
+-            bFollow = true;
+-        }
+-        else if(!menuFollowCamera && bFollow)
+-        {
+-            bFollow = false;
+-        }
+-
+-        if(menuCamView)
+-        {
+-            menuCamView = false;
+-            bCameraView = true;
+-            s_cam.SetProjectionMatrix(pangolin::ProjectionMatrix(1024,768,mViewpointF,mViewpointF,512,389,0.1,10000));
+-            s_cam.SetModelViewMatrix(pangolin::ModelViewLookAt(mViewpointX,mViewpointY,mViewpointZ, 0,0,0,0.0,-1.0, 0.0));
+-            s_cam.Follow(Twc);
+-        }
+-
+-        if(menuTopView && mpMapDrawer->mpAtlas->isImuInitialized())
+-        {
+-            menuTopView = false;
+-            bCameraView = false;
+-            s_cam.SetProjectionMatrix(pangolin::ProjectionMatrix(1024,768,3000,3000,512,389,0.1,10000));
+-            s_cam.SetModelViewMatrix(pangolin::ModelViewLookAt(0,0.01,50, 0,0,0,0.0,0.0, 1.0));
+-            s_cam.Follow(Ow);
+-        }
+-
+-        if(menuLocalizationMode && !bLocalizationMode)
+-        {
+-            mpSystem->ActivateLocalizationMode();
+-            bLocalizationMode = true;
+-        }
+-        else if(!menuLocalizationMode && bLocalizationMode)
+-        {
+-            mpSystem->DeactivateLocalizationMode();
+-            bLocalizationMode = false;
+-        }
+-
+-        if(menuStepByStep && !bStepByStep)
+-        {
+-            //cout << "Viewer: step by step" << endl;
+-            mpTracker->SetStepByStep(true);
+-            bStepByStep = true;
+-        }
+-        else if(!menuStepByStep && bStepByStep)
+-        {
+-            mpTracker->SetStepByStep(false);
+-            bStepByStep = false;
+-        }
+-
+-        if(menuStep)
+-        {
+-            mpTracker->mbStep = true;
+-            menuStep = false;
+-        }
+-
+-
+-        d_cam.Activate(s_cam);
+-        glClearColor(1.0f,1.0f,1.0f,1.0f);
+-        mpMapDrawer->DrawCurrentCamera(Twc);
+-        if(menuShowKeyFrames || menuShowGraph || menuShowInertialGraph || menuShowOptLba)
+-            mpMapDrawer->DrawKeyFrames(menuShowKeyFrames,menuShowGraph, menuShowInertialGraph, menuShowOptLba);
+-        if(menuShowPoints)
+-            mpMapDrawer->DrawMapPoints();
+-
+-        pangolin::FinishFrame();
+-
+-        cv::Mat toShow;
+-        cv::Mat im = mpFrameDrawer->DrawFrame(trackedImageScale);
+-
+-        if(both){
+-            cv::Mat imRight = mpFrameDrawer->DrawRightFrame(trackedImageScale);
+-            cv::hconcat(im,imRight,toShow);
+-        }
+-        else{
+-            toShow = im;
+-        }
+-
+-        if(mImageViewerScale != 1.f)
+-        {
+-            int width = toShow.cols * mImageViewerScale;
+-            int height = toShow.rows * mImageViewerScale;
+-            cv::resize(toShow, toShow, cv::Size(width, height));
+-        }
+-
+-        cv::imshow("ORB-SLAM3: Current Frame",toShow);
+-        cv::waitKey(mT);
+-
+-        if(menuReset)
+-        {
+-            menuShowGraph = true;
+-            menuShowInertialGraph = true;
+-            menuShowKeyFrames = true;
+-            menuShowPoints = true;
+-            menuLocalizationMode = false;
+-            if(bLocalizationMode)
+-                mpSystem->DeactivateLocalizationMode();
+-            bLocalizationMode = false;
+-            bFollow = true;
+-            menuFollowCamera = true;
+-            mpSystem->ResetActiveMap();
+-            menuReset = false;
+-        }
+-
+-        if(menuStop)
+-        {
+-            if(bLocalizationMode)
+-                mpSystem->DeactivateLocalizationMode();
+-
+-            // Stop all threads
+-            mpSystem->Shutdown();
+-
+-            // Save camera trajectory
+-            mpSystem->SaveTrajectoryEuRoC("CameraTrajectory.txt");
+-            mpSystem->SaveKeyFrameTrajectoryEuRoC("KeyFrameTrajectory.txt");
+-            menuStop = false;
+-        }
+-
+-        if(Stop())
+-        {
+-            while(isStopped())
+-            {
+-                usleep(3000);
+-            }
+-        }
+-
+-        if(CheckFinish())
+-            break;
+-    }
+-
+-    SetFinish();
+-}
+-
+-void Viewer::RequestFinish()
+-{
+-    unique_lock<mutex> lock(mMutexFinish);
+-    mbFinishRequested = true;
+-}
+-
+-bool Viewer::CheckFinish()
+-{
+-    unique_lock<mutex> lock(mMutexFinish);
+-    return mbFinishRequested;
+-}
+-
+-void Viewer::SetFinish()
+-{
+-    unique_lock<mutex> lock(mMutexFinish);
+-    mbFinished = true;
+-}
+-
+-bool Viewer::isFinished()
+-{
+-    unique_lock<mutex> lock(mMutexFinish);
+-    return mbFinished;
+-}
+-
+-void Viewer::RequestStop()
+-{
+-    unique_lock<mutex> lock(mMutexStop);
+-    if(!mbStopped)
+-        mbStopRequested = true;
+-}
+-
+-bool Viewer::isStopped()
+-{
+-    unique_lock<mutex> lock(mMutexStop);
+-    return mbStopped;
+-}
+-
+-bool Viewer::Stop()
+-{
+-    unique_lock<mutex> lock(mMutexStop);
+-    unique_lock<mutex> lock2(mMutexFinish);
+-
+-    if(mbFinishRequested)
+-        return false;
+-    else if(mbStopRequested)
+-    {
+-        mbStopped = true;
+-        mbStopRequested = false;
+-        return true;
+-    }
+-
+-    return false;
+-
+-}
+-
+-void Viewer::Release()
+-{
+-    unique_lock<mutex> lock(mMutexStop);
+-    mbStopped = false;
+-}
+-
+-/*void Viewer::SetTrackingPause()
+-{
+-    mbStopTrack = true;
+-}*/
++Viewer::Viewer(System* pSystem, FrameDrawer* pFrameDrawer, MapDrawer* pMapDrawer, Tracking* pTracking,
++               const string& strSettingPath, Settings* settings)
++    : both(false), mpSystem(pSystem), mpFrameDrawer(pFrameDrawer), mpMapDrawer(pMapDrawer), mpTracker(pTracking),
++      mT(0), mImageWidth(0), mImageHeight(0), mImageViewerScale(1), mViewpointX(0), mViewpointY(0),
++      mViewpointZ(0), mViewpointF(0), mbFinishRequested(false), mbFinished(true), mbStopped(true),
++      mbStopRequested(false), mbStopTrack(false) {}
++
++void Viewer::newParameterLoader(Settings*) {}
++bool Viewer::ParseViewerParamFile(cv::FileStorage&) { return true; }
++void Viewer::Run() {}
++void Viewer::RequestFinish() {}
++void Viewer::RequestStop() {}
++bool Viewer::isFinished() { return true; }
++bool Viewer::isStopped() { return true; }
++bool Viewer::isStepByStep() { return false; }
++void Viewer::Release() {}
++bool Viewer::Stop() { return true; }
++bool Viewer::CheckFinish() { return true; }
++void Viewer::SetFinish() {}
+ 
+ }

@@ -1,0 +1,86 @@
+syntax = "proto3";
+
+package f1tenth_msgs;
+
+// Name of the MCAP file currently being recorded
+message McapInfo {
+    string current_mcap = 1;
+}
+
+message Vector3 {
+    double x = 1;
+    double y = 2;
+    double z = 3;
+}
+
+message Quaternion {
+    double x = 1;
+    double y = 2;
+    double z = 3;
+    double w = 4;
+}
+
+message Imu {
+    string frame_id = 1;
+    uint64 timestamp_ns = 2;
+    Vector3 angular_velocity_rads = 3;
+    Vector3 linear_acceleration_ms2 = 4;
+    Quaternion orientation = 5;
+}
+
+message SlamStatus {
+    string state = 1;
+    float track_ms = 2;
+    uint32 tracked_points = 3;
+    uint32 keyframes = 4;
+    uint32 map_points = 5;
+    uint32 maps = 6;
+    uint32 imu_samples = 7;
+}
+
+// VESC COMM_GET_VALUES reply plus what was last commanded
+message VescState {
+    uint64 timestamp_ns = 1;
+    float speed_mps = 2;
+    int32 erpm = 3;
+    float duty_cycle = 4;
+    float input_voltage_v = 5;
+    float motor_current_a = 6;
+    float input_current_a = 7;
+    float temp_fet_c = 8;
+    float temp_motor_c = 9;
+    int32 tachometer = 10;
+    int32 tachometer_abs = 11;
+    uint32 fault_code = 12;
+    float commanded_speed_mps = 13;
+    float commanded_servo = 14;
+}
+
+// Teleop command received over UDP (TeleopComms)
+message TeleopCommand {
+    float speed_mps = 1;
+    float steering_rad = 2;
+    uint64 seq = 3;
+    string source = 4;
+}
+
+// Camera-mount pan servo (STS3215), measured state
+message ServoState {
+    uint64 timestamp_ns = 1;
+    float angle_deg = 2;        // measured, 0 = forward, + = left
+    float target_deg = 3;
+    float speed_dps = 4;
+    float load_pct = 5;
+    float voltage_v = 6;
+    float temperature_c = 7;
+    string mode = 8;            // "angle" or "stabilize"
+    float car_yaw_deg = 9;      // integrated gyro heading, counter-clockwise
+    float car_yaw_rate_dps = 10;
+    float hold_deg = 11;        // world direction held in stabilize mode (car_yaw_deg frame)
+}
+
+// Logged once when ReplayComms starts playing a recording
+message ReplayInfo {
+    string source = 1;
+    int64 time_offset_ns = 2;   // replay timestamps = recorded timestamps + this
+}
